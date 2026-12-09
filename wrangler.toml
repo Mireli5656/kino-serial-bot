@@ -3,4 +3,4 @@ main = "build/index.js"
 compatibility_date = "2026-01-01"
 
 [build]
-command = "cargo install -q worker-build && worker-build --release"
+command = "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --target wasm32-unknown-unknown && . \"$HOME/.cargo/env\" && cargo install -q worker-build && worker-build --release"
