@@ -18,29 +18,32 @@ struct TgChat {
 }
 
 #[derive(Deserialize)]
-struct TmdbSearchResponse {
-    results: Vec<TmdbItem>,
+struct TvMazeSearchItem {
+    show: TvMazeShow,
 }
 
 #[derive(Deserialize)]
-struct TmdbItem {
-    title: Option<String>,
-    name: Option<String>,
-    media_type: Option<String>,
-    release_date: Option<String>,
-    first_air_date: Option<String>,
-    vote_average: Option<f64>,
-    overview: Option<String>,
+struct TvMazeShow {
+    name: String,
+    premiered: Option<String>,
+    status: Option<String>,
+    genres: Option<Vec<String>>,
+    rating: Option<TvMazeRating>,
+    summary: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TvMazeRating {
+    average: Option<f64>,
 }
 
 #[event(fetch)]
 async fn main(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     if req.method() != Method::Post {
-        return Response::ok("Kino & Serial Bot Worker aktivdir.");
+        return Response::ok("TVMaze Serial Bot Worker aktivdir.");
     }
 
     let bot_token = env.secret("BOT_TOKEN")?.to_string();
-    let tmdb_key = env.secret("TMDB_API_KEY")?.to_string();
 
     let update: TgUpdate = match req.json().await {
         Ok(u) => u,
@@ -52,10 +55,10 @@ async fn main(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
         let text = msg.text.unwrap_or_default().trim().to_string();
 
         let reply = if text.is_empty() || text == "/start" || text == "/help" {
-            "🎬 Kino və Serial Məlumat Botuna xoş gəldin!\n\nBir film və ya serial adı yaz (məsələn: *Inception* və ya *Dark*) — reytinqini, ilini və qısa məzmununu gətirim."
+            "📺 *Serial Məlumat Botuna* xoş gəldin!\n\nBir serial adı yaz (məsələn: *Dark*, *Breaking Bad*, *Severance*) — reytinqini, ilini, statusunu və qısa məzmununu gətirim."
                 .to_string()
         } else {
-            search_tmdb(&text, &tmdb_key).await
+            search_tvmaze(&text).await
         };
 
         send_telegram_message(&bot_token, chat_id, &reply).await?;
@@ -64,70 +67,78 @@ async fn main(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     Response::ok("ok")
 }
 
-async fn search_tmdb(query: &str, api_key: &str) -> String {
+async fn search_tvmaze(query: &str) -> String {
     let encoded: String = urlencoding::encode(query).into_owned();
-    let url = format!(
-        "https://api.themoviedb.org/3/search/multi?api_key={}&query={}&language=az-AZ",
-        api_key, encoded
-    );
+    let url = format!("https://api.tvmaze.com/search/shows?q={}", encoded);
 
     let client = reqwest::Client::new();
     let resp = match client.get(&url).send().await {
         Ok(r) => r,
-        Err(_) => return "⚠️ TMDB sorğusunda xəta baş verdi.".to_string(),
+        Err(_) => return "⚠️ TVMaze sorğusunda xəta baş verdi.".to_string(),
     };
 
-    let data: TmdbSearchResponse = match resp.json().await {
+    let results: Vec<TvMazeSearchItem> = match resp.json().await {
         Ok(d) => d,
-        Err(_) => return "⚠️ Cavab oxuna bilmədi.".to_string(),
+        Err(_) => return "⚠️ TVMaze cavabı oxuna bilmədi.".to_string(),
     };
 
-    let items: Vec<&TmdbItem> = data
-        .results
-        .iter()
-        .filter(|m| matches!(m.media_type.as_deref(), Some("movie") | Some("tv")))
-        .take(3)
-        .collect();
-
-    if items.is_empty() {
-        return format!("🔍 **{}** üzrə film və ya serial tapılmadı.", query);
+    if results.is_empty() {
+        return format!("🔍 *{}* üzrə serial tapılmadı.", query);
     }
 
-    let mut out = format!("🔎 **{}** üçün nəticələr:\n\n", query);
-    for item in items {
-        let title = item
-            .title
+    let mut out = format!("📺 *{}* üçün nəticələr:\n\n", query);
+    for item in results.into_iter().take(3) {
+        let show = item.show;
+        let year = show
+            .premiered
             .as_deref()
-            .or(item.name.as_deref())
-            .unwrap_or("Adsız");
-        let kind = match item.media_type.as_deref() {
-            Some("tv") => "Serial",
-            _ => "Film",
-        };
-        let year = item
-            .release_date
-            .as_deref()
-            .or(item.first_air_date.as_deref())
             .and_then(|d| d.split('-').next())
             .unwrap_or("—");
-        let rating = item
-            .vote_average
-            .map(|r| format!("{:.1}", r))
+        let rating = show
+            .rating
+            .and_then(|r| r.average)
+            .map(|v| format!("{:.1}", v))
             .unwrap_or_else(|| "—".to_string());
-        let overview = item
-            .overview
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Qısa məzmun yoxdur.");
-        let short_overview: String = overview.chars().take(180).collect();
+        let status = show.status.as_deref().unwrap_or("—");
+        let genres = show
+            .genres
+            .filter(|g| !g.is_empty())
+            .map(|g| g.join(", "))
+            .unwrap_or_else(|| "—".to_string());
+
+        let clean_summary = strip_html_tags(show.summary.as_deref().unwrap_or("Məlumat yoxdur."));
+        let short_summary: String = clean_summary.chars().take(180).collect();
 
         out.push_str(&format!(
-            "• *{}* ({}, {}) — ⭐ {}\n  {}\n\n",
-            title, kind, year, rating, short_overview
+            "• *{}* ({}) — ⭐ {} | {}\n  Janr: {}\n  {}\n\n",
+            show.name, year, rating, status, genres, short_summary
         ));
     }
 
     out
+}
+
+fn strip_html_tags(input: &str) -> String {
+    let mut result = String::with_capacity(input.len());
+    let mut inside_tag = false;
+
+    for ch in input.chars() {
+        match ch {
+            '<' => inside_tag = true,
+            '>' => inside_tag = false,
+            _ if !inside_tag => result.push(ch),
+            _ => {}
+        }
+    }
+
+    result
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .trim()
+        .to_string()
 }
 
 async fn send_telegram_message(token: &str, chat_id: i64, text: &str) -> Result<()> {
